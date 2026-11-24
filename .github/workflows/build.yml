@@ -1,0 +1,74 @@
+# Раз в день берёт последний официальный выпуск chigwell/telegram-mcp,
+# собирает Docker-образ из Dockerfile автора и публикует его
+# в ghcr.io/grig2277/telegram-mcp (теги: версия и latest).
+name: Сборка образа telegram-mcp
+
+on:
+  schedule:
+    - cron: '17 8 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Последний выпуск автора
+        id: rel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api repos/chigwell/telegram-mcp/releases/latest --jq .tag_name)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ "$tag" = "$(cat last-version.txt 2>/dev/null)" ]; then
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Исходники выпуска
+        if: steps.rel.outputs.new == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: chigwell/telegram-mcp
+          ref: ${{ steps.rel.outputs.tag }}
+          path: src
+
+      - if: steps.rel.outputs.new == 'true'
+        uses: docker/setup-buildx-action@v4
+
+      - if: steps.rel.outputs.new == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - if: steps.rel.outputs.new == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: src
+          target: production
+          push: true
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/telegram-mcp:${{ steps.rel.outputs.tag }}
+            ghcr.io/${{ github.repository_owner }}/telegram-mcp:latest
+
+      # Запоминает собранную версию, чтобы не собирать один выпуск дважды.
+      - name: Запомнить версию
+        if: steps.rel.outputs.new == 'true'
+        env:
+          TAG: ${{ steps.rel.outputs.tag }}
+        run: |
+          echo "$TAG" > last-version.txt
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add last-version.txt
+          git commit -m "chore: собран образ $TAG"
+          git push
